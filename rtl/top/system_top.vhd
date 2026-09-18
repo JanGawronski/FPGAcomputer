@@ -191,8 +191,14 @@ architecture rtl of system_top is
   signal terminal_ram_rdata   : std_logic_vector(31 downto 0);
   signal terminal_fpga_uart_rx : std_logic;
   signal terminal_fpga_uart_tx : std_logic;       
-  signal keyboard_char        : std_logic_vector(7 downto 0);
   signal terminal_input_char  : std_logic_vector(7 downto 0);
+  
+  signal keyboard_output_char : std_logic_vector(7 downto 0);
+
+  signal uart_terminal_input_char  : std_logic_vector(7 downto 0);
+
+  signal shell_input_char     : std_logic_vector(7 downto 0);
+  signal shell_output_char    : std_logic_vector(7 downto 0);
   
   signal hdmi_ready         : std_logic := '0';
   signal hdmi_error         : std_logic := '0';
@@ -208,6 +214,9 @@ architecture rtl of system_top is
   signal sel_hdmi_i2c_scl_oe : std_logic := '0';
   signal sel_hdmi_i2c_sda_oe : std_logic := '0';  
 
+  signal sdcard_enable : std_logic := '0';
+  signal sdcard_output_char : std_logic_vector(7 downto 0);
+  
 begin
   u_reset_release : component agilex_reset_release
     port map (
@@ -236,7 +245,8 @@ begin
   cpu_enable  <= '1' when owner = owner_cpu else '0';
   send_enable <= '1' when owner = owner_uart_send else '0';
   terminal_enable <= '1' when owner = owner_terminal else '0';
-
+  sdcard_enable <= '1' when owner = owner_terminal else '0';
+  
   ram_valid_mux <= load_ram_valid when owner = owner_uart_load else
                    cpu_ram_valid when owner = owner_cpu else
                    send_ram_valid when owner = owner_uart_send else
@@ -312,6 +322,14 @@ begin
   HDMI_I2C_SCL <= '0' when sel_hdmi_i2c_scl_oe = '1' else 'Z';
   HDMI_I2C_SDA <= '0' when sel_hdmi_i2c_sda_oe = '1' else 'Z';
 
+  shell_input_char <= keyboard_output_char;
+
+  terminal_input_char <= shell_output_char when shell_output_char /= x"00"
+                         else sdcard_output_char;
+
+  uart_terminal_input_char <= shell_output_char when shell_output_char /= x"00"
+                              else sdcard_output_char;
+  
   process (CLOCK0_50, reset_50)
   begin
     if reset_50 = '1' then
@@ -446,7 +464,6 @@ begin
   led_status(3) <= '1' when owner = owner_hdmi_example else '0';
   LED <= not led_status;
 
-
   -- instantiate PLL to generate pixel clock
   u_pll : entity pll.pll
     port map (
@@ -462,8 +479,8 @@ begin
       RESET       => reset_50,
       ENABLE      => terminal_enable,
 
-      INPUT_CHAR  => keyboard_char,
-      OUTPUT_CHAR => terminal_input_char,
+      INPUT_CHAR  => shell_input_char,
+      OUTPUT_CHAR => shell_output_char,
       
       DONE        => terminal_done
       );
@@ -497,7 +514,7 @@ begin
 
       FPGA_UART_RX => terminal_fpga_uart_rx,
 
-      CHAR         => keyboard_char
+      CHAR         => keyboard_output_char
       );
   
   u_hdmi_test : entity work.hdmi_test
@@ -544,8 +561,26 @@ begin
 
       FPGA_UART_TX => terminal_fpga_uart_tx,
 
-      CHAR         => terminal_input_char
+      CHAR         => uart_terminal_input_char
       );
+
+  sdcard : entity work.sdcard
+    generic map (
+      G_CLOCK_HZ => C_CLOCK_HZ
+      )
+    port map (
+      CLOCK  => CLOCK0_50,
+      RESET  => reset_50,
+      ENABLE => sdcard_enable,
+      SD_CLK => SD_CLK,
+      SD_CMD => SD_CMD,
+      SD_DATA0 => SD_DATA(0),
+      SD_DATA3 => SD_DATA(3),
+      CHAR  => sdcard_output_char
+      );  
+  
+  SD_DATA(1) <= 'Z';
+  SD_DATA(2) <= 'Z';
   
   DDC_I2C_SCL <= 'Z';
   DDC_I2C_SDA <= 'Z';
