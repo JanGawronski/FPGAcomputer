@@ -22,8 +22,11 @@ end entity sdcard;
 architecture rtl of sdcard is
   constant C_SDCARD_INITIAL_HZ   : positive := 250_000;
   constant C_INITIAL_HALF_PERIOD : positive := G_CLOCK_HZ / C_SDCARD_INITIAL_HZ / 2;
+  constant C_SDCARD_HZ           : positive := 5_000_000;
+  constant C_HALF_PERIOD         : positive := G_CLOCK_HZ / C_SDCARD_HZ / 2;
   constant C_INITIAL_WAIT        : positive := G_CLOCK_HZ / 5000;
   constant C_INITIAL_CYCLES      : positive := 100;
+  constant C_BLOCK_SIZE          : positive := 8 * 512;
 
   constant C_SD_COMMAND_LENGTH : positive := 48;
   subtype command_t is std_logic_vector(0 to C_SD_COMMAND_LENGTH - 1);
@@ -76,6 +79,8 @@ architecture rtl of sdcard is
   
   type t_state is (
     initialization,
+    reading,
+    writing,
     idle
     );
 
@@ -107,6 +112,8 @@ architecture rtl of sdcard is
   signal initial_half_period_counter : natural range 0 to C_INITIAL_HALF_PERIOD - 1 := 0; 
   signal initial_cycles_counter      : natural range 0 to C_INITIAL_CYCLES      - 1 := 0;
 
+  signal half_period_counter : natural range 0 to C_HALF_PERIOD - 1 := 0; 
+
   signal command_bit_counter : natural range 0 to C_SD_COMMAND_LENGTH - 1 := 0;
   signal R1_bit_counter      : natural range 0 to C_R1_LENGTH         - 1 := 0;
   signal R3_bit_counter      : natural range 0 to C_R3_LENGTH         - 1 := 0;
@@ -126,6 +133,69 @@ architecture rtl of sdcard is
   signal R1_printer_counter : natural range 0 to C_R1_LENGTH / 4 := 0;
   signal R3_printer_counter : natural range 0 to C_R3_LENGTH / 4 := 0;
   signal message_printed_out : boolean := false;
+
+
+  type t_reading is (
+    CMD17_send,
+    CMD17_receive_response,
+    CMD17_receive_data_token,
+    CMD17_receive_data,
+    CMD17_receive_CRC,
+    CMD17_cleanup
+    );
+
+  signal reading_state : t_reading := CMD17_send;
+
+  constant C_CMD17 : command_t := x"51_00_00_00_00_01";
+  constant C_CMD17_RESPONSE : std_logic_vector(0 to C_R1_LENGTH - 1) := x"00";
+  constant C_DATA_TOKEN_SIZE : positive := 8;
+  constant C_CRC_SIZE : positive := 16;
+  signal CMD17_errored : boolean := false;
+
+  signal reading_data_token_counter : natural range 0 to C_DATA_TOKEN_SIZE - 1 := 0;
+  signal reading_CRC_counter        : natural range 0 to C_CRC_SIZE := 0;
+
+  signal reading_buffer : std_logic_vector(0 to C_BLOCK_SIZE - 1);
+
+  attribute ramstyle : string;
+  attribute ramstyle of reading_buffer : signal is "M20K";
+
+  signal in_reading_buffer_cursor  : natural range 0 to C_BLOCK_SIZE - 1 := 0;
+  signal out_reading_buffer_cursor : natural range 0 to C_BLOCK_SIZE - 1 := 0;
+  signal clear_buffer_cursor       : natural range 0 to C_BLOCK_SIZE - 1 := 0;
+
+
+  type t_writing is (
+    CMD24_send,
+    CMD24_receive_response,
+    CMD24_send_data_token,
+    CMD24_send_data,
+    CMD24_send_CRC,
+    CMD24_receive_data_response,
+    CMD24_wait,
+    CMD24_cleanup
+    );
+
+  signal writing_state : t_writing := CMD24_send;
+
+  constant C_CMD24 : command_t := x"58_00_00_00_00_01";
+  constant C_CMD24_RESPONSE : std_logic_vector(0 to C_R1_LENGTH - 1) := x"00";
+  constant C_DATA_TOKEN : std_logic_vector(0 to C_DATA_TOKEN_SIZE - 1) := x"FE";
+  constant C_DATA_RESPONSE_SIZE : positive := 8;
+  constant C_DATA_RESPONSE : std_logic_vector(0 to C_DATA_RESPONSE_SIZE - 1) := x"05";
+  signal CMD24_errored : boolean := false;
+
+  signal writing_data_token_counter : natural range 0 to C_DATA_TOKEN_SIZE - 1 := 0;
+  signal writing_CRC_counter        : natural range 0 to C_CRC_SIZE - 1 := 0;
+
+  signal writing_buffer : std_logic_vector(0 to C_BLOCK_SIZE - 1);
+
+  attribute ramstyle of writing_buffer : signal is "M20K";
+
+  signal in_writing_buffer_cursor  : natural range 0 to C_BLOCK_SIZE - 1 := 0;
+  signal out_writing_buffer_cursor : natural range 0 to C_BLOCK_SIZE - 1 := 0;
+
+  signal data_response_counter : natural range 0 to C_DATA_RESPONSE_SIZE - 1 := 0;
   
 begin
 
@@ -162,6 +232,29 @@ begin
       R1_printer_counter <= 0;
       R3_printer_counter <= 0;
       message_printed_out <= false;
+
+      reading_state <= CMD17_send;
+      CMD17_errored <= false;
+      reading_data_token_counter <= 0;
+      reading_CRC_counter <= 0;
+      in_reading_buffer_cursor <= 0;
+      out_reading_buffer_cursor <= 0;
+      reading_buffer(clear_buffer_cursor) <= '0';
+      writing_buffer(clear_buffer_cursor) <= '0';
+
+      writing_state <= CMD24_send;
+      CMD24_errored <= false;
+      writing_data_token_counter <= 0;
+      writing_CRC_counter <= 0;
+      in_writing_buffer_cursor <= 0;
+      out_writing_buffer_cursor <= 0;
+      data_response_counter <= 0;
+  
+      if clear_buffer_cursor = C_BLOCK_SIZE - 1 then
+        clear_buffer_cursor <= 0;
+      else
+        clear_buffer_cursor <= clear_buffer_cursor + 1;
+      end if;
     elsif rising_edge(CLOCK) then
       if ENABLE = '0' then
         sd_clk_i <= '0';
@@ -184,6 +277,13 @@ begin
           else
             initial_half_period_counter <= initial_half_period_counter + 1;
           end if;
+        else
+          if half_period_counter = C_HALF_PERIOD - 1 then
+            half_period_counter <= 0;
+            sd_clk_i <= not sd_clk_i;
+          else
+            half_period_counter <= half_period_counter + 1;
+          end if;          
         end if;
         
         case state is
@@ -478,16 +578,244 @@ begin
                   if cleanup_cycles_counter = C_CLEANUP_CYCLES - 1 then
                     cleanup_cycles_counter <= 0;
                     initialization_state <= initial_clock_cycles;
-                    state <= idle;
+                    state <= writing;
                   else
                     cleanup_cycles_counter <= cleanup_cycles_counter + 1;
                   end if;
                 end if;
               when others =>  
             end case;
+
           when idle =>
             SD_CMD <= '1';
             SD_DATA3 <= '1';
+
+          when reading =>
+            case reading_state is
+              when CMD17_send =>
+                CMD17_errored <= false;
+                if sd_clk_i = '1' and half_period_counter = C_HALF_PERIOD - 1 then
+                  SD_DATA3 <= '0';
+                  SD_CMD <= C_CMD17(command_bit_counter);                  
+                  if command_bit_counter = C_SD_COMMAND_LENGTH - 1 then
+                    command_bit_counter <= 0;
+                    reading_state <= CMD17_receive_response;
+                  else
+                    command_bit_counter <= command_bit_counter + 1;
+                  end if;
+                end if;
+              when CMD17_receive_response =>
+                if sd_clk_i = '1' and half_period_counter = C_HALF_PERIOD - 1 then
+                  SD_DATA3 <= '0';
+                  SD_CMD <= '1';
+                end if;
+                if sd_clk_i = '1' and half_period_counter = 0 then                  
+                  R1_received(R1_bit_counter) <= SD_DATA0;
+                  case R1_bit_counter is
+                    when 0 => 
+                      if SD_DATA0 = C_CMD17_RESPONSE(R1_bit_counter) then
+                        R1_bit_counter <= R1_bit_counter + 1;
+                      end if;
+                    when C_R1_LENGTH - 1 =>
+                      R1_bit_counter <= 0;
+                      if SD_DATA0 /= C_CMD17_RESPONSE(R1_bit_counter) or CMD17_errored then
+                        reading_state <= CMD17_send;
+                        state <= idle;
+                        CMD17_errored <= true;
+                      else
+                        reading_state <= CMD17_receive_data_token;
+                      end if;
+                    when others =>
+                      R1_bit_counter <= R1_bit_counter + 1;
+                      if SD_DATA0 /= C_CMD17_RESPONSE(R1_bit_counter) then
+                        CMD17_errored <= true;
+                      end if;
+                  end case;
+                end if;
+              when CMD17_receive_data_token =>
+                if sd_clk_i = '1' and half_period_counter = C_HALF_PERIOD - 1 then
+                  SD_DATA3 <= '0';
+                  SD_CMD <= '1';
+                end if;
+                if sd_clk_i = '1' and half_period_counter = 0 then
+                  if SD_DATA0 = '1' then
+                    if reading_data_token_counter < C_DATA_TOKEN_SIZE - 1 then
+                      reading_data_token_counter <= reading_data_token_counter + 1;                      
+                    end if;
+                  else
+                    reading_data_token_counter <= 0;
+                    if reading_data_token_counter = C_DATA_TOKEN_SIZE - 1 then
+                      reading_state <= CMD17_receive_data;
+                    end if;
+                  end if;
+                end if;
+              when CMD17_receive_data =>
+                if sd_clk_i = '1' and half_period_counter = C_HALF_PERIOD - 1 then
+                  SD_DATA3 <= '0';
+                  SD_CMD <= '1';
+                end if;
+                if sd_clk_i = '1' and half_period_counter = 0 then
+                  reading_buffer(in_reading_buffer_cursor) <= SD_DATA0;
+                  if in_reading_buffer_cursor = C_BLOCK_SIZE - 1 then
+                    in_reading_buffer_cursor <= 0;
+                    reading_state <= CMD17_receive_CRC;
+                  else
+                    in_reading_buffer_cursor <= in_reading_buffer_cursor + 1;
+                  end if;
+                end if;                
+              when CMD17_receive_CRC =>
+                if sd_clk_i = '1' and half_period_counter = C_HALF_PERIOD - 1 then
+                  SD_DATA3 <= '0';
+                  SD_CMD <= '1';
+                end if;
+                if sd_clk_i = '1' and half_period_counter = 0 then
+                  if reading_CRC_counter = C_CRC_SIZE - 1 then
+                    reading_CRC_counter <= 0;
+                    reading_state <= CMD17_cleanup;
+                  else
+                    reading_CRC_counter <= reading_CRC_counter + 1;
+                  end if;
+                end if;
+              when CMD17_cleanup =>
+                if sd_clk_i = '1' and half_period_counter = C_HALF_PERIOD - 1 then
+                  SD_DATA3 <= '1';
+                  SD_CMD <= '1';
+
+                  if cleanup_cycles_counter = C_CLEANUP_CYCLES - 1 then
+                    cleanup_cycles_counter <= 0;
+                    reading_state <= CMD17_send;
+                    state <= idle;
+                  else
+                    cleanup_cycles_counter <= cleanup_cycles_counter + 1;
+                  end if;
+                end if;
+            end case;
+
+          when writing =>      
+            case writing_state is
+              when CMD24_send =>
+                CMD24_errored <= false;
+                if sd_clk_i = '1' and half_period_counter = C_HALF_PERIOD - 1 then
+                  SD_DATA3 <= '0';
+                  SD_CMD <= C_CMD24(command_bit_counter);                  
+                  if command_bit_counter = C_SD_COMMAND_LENGTH - 1 then
+                    command_bit_counter <= 0;
+                    writing_state <= CMD24_receive_response;
+                  else
+                    command_bit_counter <= command_bit_counter + 1;
+                  end if;
+                end if;
+              when CMD24_receive_response =>
+                if sd_clk_i = '1' and half_period_counter = C_HALF_PERIOD - 1 then
+                  SD_DATA3 <= '0';
+                  SD_CMD <= '1';
+                end if;
+                if sd_clk_i = '1' and half_period_counter = 0 then                  
+                  R1_received(R1_bit_counter) <= SD_DATA0;
+                  case R1_bit_counter is
+                    when 0 => 
+                      if SD_DATA0 = C_CMD24_RESPONSE(R1_bit_counter) then
+                        R1_bit_counter <= R1_bit_counter + 1;
+                      end if;
+                    when C_R1_LENGTH - 1 =>
+                      R1_bit_counter <= 0;
+                      if SD_DATA0 /= C_CMD24_RESPONSE(R1_bit_counter) or CMD24_errored then
+                        writing_state <= CMD24_send;
+                        state <= idle;
+                        CMD24_errored <= true;
+                      else
+                        writing_state <= CMD24_send_data_token;
+                      end if;
+                    when others =>
+                      R1_bit_counter <= R1_bit_counter + 1;
+                      if SD_DATA0 /= C_CMD24_RESPONSE(R1_bit_counter) then
+                        CMD24_errored <= true;
+                      end if;
+                  end case;
+                end if;
+              when CMD24_send_data_token =>
+                if sd_clk_i = '1' and half_period_counter = C_HALF_PERIOD - 1 then
+                  SD_DATA3 <= '0';
+                  SD_CMD <= C_DATA_TOKEN(writing_data_token_counter);                  
+                  if writing_data_token_counter = C_DATA_TOKEN_SIZE - 1 then
+                    writing_data_token_counter <= 0;
+                    writing_state <= CMD24_send_data;
+                  else
+                    writing_data_token_counter <= writing_data_token_counter + 1;
+                  end if;
+                end if;
+              when CMD24_send_data =>
+                if sd_clk_i = '1' and half_period_counter = C_HALF_PERIOD - 1 then
+                  SD_DATA3 <= '0';
+                  SD_CMD <= writing_buffer(in_writing_buffer_cursor);                  
+                  if in_writing_buffer_cursor = C_BLOCK_SIZE - 1 then
+                    in_writing_buffer_cursor <= 0;
+                    writing_state <= CMD24_send_CRC;
+                  else
+                    in_writing_buffer_cursor <= in_writing_buffer_cursor + 1;
+                  end if;
+                end if;
+              when CMD24_send_CRC =>
+                if sd_clk_i = '1' and half_period_counter = C_HALF_PERIOD - 1 then
+                  SD_DATA3 <= '0';
+                  SD_CMD <= '1';
+                  if writing_CRC_counter = C_CRC_SIZE - 1 then
+                    writing_CRC_counter <= 0;
+                    writing_state <= CMD24_receive_data_response;
+                  else
+                    writing_CRC_counter <= writing_CRC_counter + 1;
+                  end if;
+                end if;                
+              when CMD24_receive_data_response =>
+                if sd_clk_i = '1' and half_period_counter = C_HALF_PERIOD - 1 then
+                  SD_DATA3 <= '0';
+                  SD_CMD <= '1';
+                end if;
+                if sd_clk_i = '1' and half_period_counter = 0 then
+                  case data_response_counter is
+                    when C_DATA_RESPONSE_SIZE - 1 =>
+                      data_response_counter <= 0;
+                      if SD_DATA0 /= C_DATA_RESPONSE(data_response_counter) or CMD24_errored then
+                        writing_state <= CMD24_send;
+                        state <= idle;
+                        CMD24_errored <= true;
+                      else
+                        writing_state <= CMD24_wait;
+                      end if;
+                    when 3 | 4 | 5 | 6 =>
+                      data_response_counter <= data_response_counter + 1;
+                      if SD_DATA0 /= C_DATA_RESPONSE(data_response_counter) then
+                        CMD24_errored <= true;
+                      end if;
+                    when others =>
+                      data_response_counter <= data_response_counter + 1;
+                  end case;
+                end if;
+              when CMD24_wait =>
+                if sd_clk_i = '1' and half_period_counter = C_HALF_PERIOD - 1 then
+                  SD_DATA3 <= '0';
+                  SD_CMD <= '1';
+                end if;
+                if sd_clk_i = '1' and half_period_counter = 0 then
+                  if SD_DATA0 = '1' then
+                    writing_state <= CMD24_cleanup;
+                  end if;
+                end if;
+              when CMD24_cleanup =>
+                if sd_clk_i = '1' and half_period_counter = C_HALF_PERIOD - 1 then
+                  SD_DATA3 <= '1';
+                  SD_CMD <= '1';
+
+                  if cleanup_cycles_counter = C_CLEANUP_CYCLES - 1 then
+                    cleanup_cycles_counter <= 0;
+                    writing_state <= CMD24_send;
+                    state <= idle;
+                  else
+                    cleanup_cycles_counter <= cleanup_cycles_counter + 1;
+                  end if;
+                end if;
+            end case;
+      
           when others =>
         end case;
 
