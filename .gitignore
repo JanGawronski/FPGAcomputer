@@ -14,7 +14,7 @@ quartus/questa/
 # Quartus and Platform Designer editor/session state
 quartus/.qsys_edit/
 quartus/*_assignment_defaults.qdf
-quartus/serv_req_info.txt
+serv_req_info.txt
 quartus/*.qws
 
 # Generated IP and Platform Designer output
@@ -49,3 +49,10 @@ work/
 *.vcd
 *.fst
 *.ucdb
+
+# Simulation
+sim/__pycache__/
+board/__pycache__/
+
+# Python
+__pycache__/
