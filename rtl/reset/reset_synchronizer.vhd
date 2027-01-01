@@ -26,7 +26,7 @@ begin
 
   process (CLOCK, ASYNC_RESET)
   begin
-    if ASYNC_RESET = '1' then
+    if ASYNC_RESET then
       reset_sync_chain <= (others => '1');
       reset_output_reg <= '1';
     elsif rising_edge(CLOCK) then

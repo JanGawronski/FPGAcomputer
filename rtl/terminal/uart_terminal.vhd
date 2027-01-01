@@ -10,7 +10,6 @@ entity uart_terminal is
     port (
         CLOCK        : in  std_logic;
         RESET        : in  std_logic;
-        ENABLE       : in  std_logic;
 
         FPGA_UART_TX : out std_logic;
 
@@ -32,90 +31,76 @@ architecture rtl of uart_terminal is
     signal writing_pointer : natural range 0 to BUFFER_SIZE - 1 := 0;
     
     type t_state is (
-        idle,
-        tx_start,
-        tx_data,
-        tx_stop
-    );
+      idle,
+      tx_start,
+      tx_data,
+      tx_stop
+      );
     signal state : t_state := idle;
 
     signal tx_byte      : std_logic_vector(7 downto 0) := (others => '0');
     signal tx_bit_index : natural range 0 to 7 := 0;
     signal clk_count    : natural range 0 to C_CLKS_PER_BIT - 1 := 0;
 begin
-    process (CLOCK, RESET)
-    begin
-        if RESET = '1' then
-          state           <= idle;
-          tx_byte         <= (others => '0');
-          tx_bit_index    <= 0;
-          clk_count       <= 0;
-          reading_pointer <= 0;
-          writing_pointer <= 0;
-          FPGA_UART_TX    <= '1';
-        elsif rising_edge(CLOCK) then
-        if ENABLE = '0' then
-          state         <= idle;
-          tx_byte       <= (others => '0');
-          tx_bit_index  <= 0;
-          clk_count     <= 0;
-          FPGA_UART_TX  <= '1';
-        else
-          if CHAR /= x"00" then
-            mem(writing_pointer) <= CHAR;
-            if writing_pointer = BUFFER_SIZE - 1 then
-              writing_pointer <= 0;
-            else
-              writing_pointer <= writing_pointer + 1;
-            end if;
-          end if;
-          case state is
-            when idle =>
-              if writing_pointer /= reading_pointer then
-                tx_byte      <= mem(reading_pointer);
-                tx_bit_index <= 0;
-                clk_count    <= 0;              
-                state        <= tx_start;
-              end if;
-
-            when tx_start =>
-              FPGA_UART_TX <= '0';
-              if clk_count = C_CLKS_PER_BIT - 1 then
-                clk_count <= 0;
-                state     <= tx_data;
-              else
-                clk_count <= clk_count + 1;
-              end if;
-
-            when tx_data =>
-              FPGA_UART_TX <= tx_byte(tx_bit_index);
-              if clk_count = C_CLKS_PER_BIT - 1 then
-                clk_count <= 0;
-                if tx_bit_index = 7 then
-                  state <= tx_stop;
-                else
-                  tx_bit_index <= tx_bit_index + 1;
-                end if;
-              else
-                clk_count <= clk_count + 1;
-              end if;
-
-            when tx_stop =>
-              FPGA_UART_TX <= '1';
-              if clk_count = C_CLKS_PER_BIT - 1 then
-                clk_count       <= 0;
-                state           <= idle;
-                if reading_pointer = BUFFER_SIZE - 1 then
-                  reading_pointer <= 0;
-                else
-                  reading_pointer <= reading_pointer + 1;
-                end if;
-              else
-                clk_count <= clk_count + 1;
-              end if;
-              
-          end case;
-        end if;
+  process (CLOCK, RESET)
+  begin
+    if RESET then
+      state           <= idle;
+      tx_byte         <= (others => '0');
+      tx_bit_index    <= 0;
+      clk_count       <= 0;
+      reading_pointer <= 0;
+      writing_pointer <= 0;
+      FPGA_UART_TX    <= '1';
+    elsif rising_edge(CLOCK) then
+      if CHAR /= x"00" then
+        mem(writing_pointer) <= CHAR;
+        writing_pointer <= 0 when writing_pointer = BUFFER_SIZE - 1 else writing_pointer + 1;
       end if;
-    end process;
+      case state is
+        when idle =>
+          if writing_pointer /= reading_pointer then
+            tx_byte      <= mem(reading_pointer);
+            tx_bit_index <= 0;
+            clk_count    <= 0;              
+            state        <= tx_start;
+          end if;
+
+        when tx_start =>
+          FPGA_UART_TX <= '0';
+          if clk_count = C_CLKS_PER_BIT - 1 then
+            clk_count <= 0;
+            state     <= tx_data;
+          else
+            clk_count <= clk_count + 1;
+          end if;
+
+        when tx_data =>
+          FPGA_UART_TX <= tx_byte(tx_bit_index);
+          if clk_count = C_CLKS_PER_BIT - 1 then
+            clk_count <= 0;
+            if tx_bit_index = 7 then
+              state <= tx_stop;
+            else
+              tx_bit_index <= tx_bit_index + 1;
+            end if;
+          else
+            clk_count <= clk_count + 1;
+          end if;
+
+        when tx_stop =>
+          FPGA_UART_TX <= '1';
+          if clk_count = C_CLKS_PER_BIT - 1 then
+            clk_count       <= 0;
+            state           <= idle;
+            reading_pointer <= 0
+                               when reading_pointer = BUFFER_SIZE - 1
+                               else reading_pointer + 1;
+          else
+            clk_count <= clk_count + 1;
+          end if;
+          
+      end case;
+    end if;
+  end process;
 end architecture rtl;

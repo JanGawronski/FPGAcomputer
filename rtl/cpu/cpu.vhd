@@ -4,256 +4,527 @@ use ieee.numeric_std.all;
 
 entity cpu is
   generic (
-    G_RAM_ADDR_WIDTH  : positive;
-    G_READ_BASE_ADDR  : natural;
-    G_READ_WORD_COUNT : positive;
-    G_CPU_REGISTERS   : positive
+    G_RAM_ADDR_WIDTH : positive;
+    G_DATA_WIDTH     : positive
     );
   port (
-    CLOCK      : in  std_logic;
-    RESET      : in  std_logic;
-    ENABLE     : in  std_logic;
+    CLOCK  : in  std_logic;
+    RESET  : in  std_logic;
+    CHAR   : out std_logic_vector(7 downto 0);
+    
+    CPU_REQ_VALID : in std_logic;
+    CPU_REQ_DATA  : in std_logic_vector(G_RAM_ADDR_WIDTH - 1 downto 0);
+    CPU_RSP_VALID : out std_logic;
+    CPU_RSP_DATA  : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    
+    RAM_REQ_VALID : out std_logic;
+    RAM_REQ_READY : in  std_logic;
+    RAM_REQ_WRITE : out std_logic;
+    RAM_REQ_ADDR  : out std_logic_vector(G_RAM_ADDR_WIDTH - 1 downto 0);
+    RAM_REQ_WDATA : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    RAM_RSP_VALID : in  std_logic;
+    RAM_RSP_READY : out std_logic;
+    RAM_RSP_RDATA : in  std_logic_vector(G_DATA_WIDTH - 1 downto 0);
 
-    RAM_READY  : in  std_logic;
-    RAM_RVALID : in  std_logic;
-    RAM_RDATA  : in  std_logic_vector(31 downto 0);
-    RAM_VALID  : out std_logic;
-    RAM_WRITE  : out std_logic;
-    RAM_ADDR   : out std_logic_vector(G_RAM_ADDR_WIDTH - 1 downto 0);
-    RAM_WDATA  : out std_logic_vector(31 downto 0);
-
-    DONE       : out std_logic
+    FILESYSTEM_REQ_VALID : out std_logic;
+    FILESYSTEM_REQ_DATA  : out std_logic_vector(G_RAM_ADDR_WIDTH - 1 downto 0);
+    FILESYSTEM_RSP_VALID : in  std_logic;
+    FILESYSTEM_RSP_DATA  : in  std_logic_vector(G_DATA_WIDTH - 1 downto 0)
     );
 end entity cpu;
 
 architecture rtl of cpu is
-  constant C_OPCODE_LOAD       : std_logic_vector(7 downto 0) := x"01";
-  constant C_OPCODE_STORE      : std_logic_vector(7 downto 0) := x"02";
-  constant C_OPCODE_LOAD_ADDR  : std_logic_vector(7 downto 0) := x"03";
-  constant C_OPCODE_STORE_ADDR : std_logic_vector(7 downto 0) := x"04";
-  constant C_OPCODE_ADD        : std_logic_vector(7 downto 0) := x"05";
-  constant C_OPCODE_HALT       : std_logic_vector(7 downto 0) := x"FF";
+  constant C_DATA_WIDTH_WIDTH : positive := 5;
+
+  constant C_REGISTER_INDEX_WIDTH : positive := 8;
+  constant C_REGISTER_COUNT : positive := 2 ** C_REGISTER_INDEX_WIDTH;
+  subtype t_register is std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+  type t_registers is array (0 to C_REGISTER_COUNT - 1) of t_register;
+
+  constant C_OPCODE_WIDTH : positive := 8;
+
+  constant C_OPCODE_GROUP_WIDTH : positive := 4;
+  subtype t_opcode_group is std_logic_vector(C_OPCODE_GROUP_WIDTH - 1 downto 0);
+
+  constant C_OPCODE_INSTRUCTION_WIDTH : positive := C_OPCODE_WIDTH - C_OPCODE_GROUP_WIDTH;
+  subtype t_opcode_instruction is std_logic_vector(C_OPCODE_INSTRUCTION_WIDTH - 1 downto 0);
+
+  constant C_IMMEDIATE_VALUE_WIDTH : positive := G_DATA_WIDTH / 2;
+
+  -- | OPCODE 8 bits | ARG REGISTER 8 bits | don't care 16 bits |
+  constant C_OPCODE_OS_GROUP : t_opcode_group := x"0";
   
-  subtype t_addr is std_logic_vector(G_RAM_ADDR_WIDTH - 1 downto 0);
-  subtype t_register is std_logic_vector(31 downto 0);
-  type t_registers is array (0 to G_CPU_REGISTERS - 1) of t_register;
+  constant C_OPCODE_HALT               : t_opcode_instruction := x"0";
+  constant C_OPCODE_FILESYSTEM_REQUEST : t_opcode_instruction := x"1";
+  constant C_OPCODE_FILESYSTEM_WAIT    : t_opcode_instruction := x"2";
+  constant C_OPCODE_PRINT_CHAR         : t_opcode_instruction := x"3";
+  
+  -- | OPCODE 8 bits | RESULT REGISTER 8 bits | IMMEDIATE VALUE 16 bits |
+  constant C_OPCODE_LOAD_IMMEDIATE_GROUP : t_opcode_group := x"1";
+
+  constant C_OPCODE_LOAD_LOWER  : t_opcode_instruction := x"0";
+  constant C_OPCODE_LOAD_HIGHER : t_opcode_instruction := x"1";
+
+  -- | OPCODE 8 bits | RESULT REGISTER 8 bits | RAM ADDRESS REGISTER 8 bits | don't care 8 bits |
+  constant C_OPCODE_RAM_GROUP : t_opcode_group := x"2";
+
+  constant C_OPCODE_LOAD_ADDR   : t_opcode_instruction := x"0";
+  constant C_OPCODE_STORE_ADDR  : t_opcode_instruction := x"1";
+
+  -- | OPCODE 8 bits | RESULT REGISTER 8 bits | ARG1 REGISTER 8 bits | ARG2 REGISTER 8 bits |
+  constant C_OPCODE_ALU_GROUP : t_opcode_group := x"3";
+
+  constant C_OPCODE_ADD                 : t_opcode_instruction := x"0";
+  constant C_OPCODE_SUB                 : t_opcode_instruction := x"1";
+  constant C_OPCODE_XOR                 : t_opcode_instruction := x"2";
+  constant C_OPCODE_OR                  : t_opcode_instruction := x"3";
+  constant C_OPCODE_AND                 : t_opcode_instruction := x"4";
+  constant C_OPCODE_SHIFT_LEFT          : t_opcode_instruction := x"5";
+  constant C_OPCODE_SHIFT_RIGHT_LOGICAL : t_opcode_instruction := x"6";
+  constant C_OPCODE_SHIFT_RIGHT_ARITH   : t_opcode_instruction := x"7";
+  constant C_OPCODE_SET_LESS_THAN_S     : t_opcode_instruction := x"8";
+  constant C_OPCODE_SET_LESS_THAN_U     : t_opcode_instruction := x"9";
+  constant C_OPCODE_MUL_LOWER           : t_opcode_instruction := x"A";
+  constant C_OPCODE_MUL_HIGHER_S        : t_opcode_instruction := x"B";
+  constant C_OPCODE_MUL_HIGHER_U        : t_opcode_instruction := x"C";
+  constant C_OPCODE_MUL_HIGHER_SU       : t_opcode_instruction := x"D";
+
+  -- | OPCODE 8 bits | RETURN REGISTER 8 bits | DESTINATION REGISTER 8 bits | VALUE REGISTER 8 bits |
+  constant C_OPCODE_JUMP_GROUP : t_opcode_group := x"5";
+
+  constant C_OPCODE_JUMPIFZERO_RELATIVE : t_opcode_instruction := x"0";
+  constant C_OPCODE_JUMPIFZERO_ABSOLUTE : t_opcode_instruction := x"1";
+  
+  constant C_FULL_REGISTER_BIT  : positive := G_DATA_WIDTH;
+  constant C_HALF_REGISTER_BIT  : positive := G_DATA_WIDTH / 2;
+  constant C_START_REGISTER_BIT : natural  := 0;
 
   type t_state is (
+    prepare,
     idle,
-    issue_fetch1,
-    wait_fetch1,
-    issue_fetch2,
-    wait_fetch2,
+    issue_fetch,
+    wait_fetch,
+    wait_fetch_receive,
     execute,
-    issue_read,
     wait_read,
-    issue_write,
-    advance_pc,
-    done_hold
+    wait_read_receive,
+    wait_write,
+    wait_write_receive
     );
 
-  function f_code_addr(word_offset : natural) return t_addr is
-  begin
-    return std_logic_vector(to_unsigned(G_READ_BASE_ADDR + word_offset, t_addr'length));
-  end function;
-
-  function f_data_addr(instr2 : std_logic_vector(31 downto 0)) return t_addr is
-    variable word_offset : natural;
-  begin
-    word_offset := to_integer(unsigned(instr2(G_RAM_ADDR_WIDTH - 1 downto 0)));
-    return std_logic_vector(to_unsigned(G_READ_BASE_ADDR + word_offset, t_addr'length));
-  end function;
-
   signal general_purpose_registers : t_registers := (others => (others => '0'));
-  signal instruction1              : std_logic_vector(31 downto 0) := (others => '0');
-  signal instruction2              : std_logic_vector(31 downto 0) := (others => '0');
+  attribute ramstyle : string;
+  attribute ramstyle of general_purpose_registers : signal is "M20K";
 
-  signal state            : t_state := idle;
-  signal word_index       : natural range 0 to G_READ_WORD_COUNT - 1 := 0;
-  signal target_reg_idx   : natural range 0 to G_CPU_REGISTERS - 1 := 0;
-  signal target_reg_valid : std_logic := '0';
-  signal done_reg         : std_logic := '0';
+  signal register1_index       : natural range 0 to C_REGISTER_COUNT - 1;
+  signal register2_index       : natural range 0 to C_REGISTER_COUNT - 1;
+  signal register1_value       : t_register;
+  signal register2_value       : t_register;
+  signal register_write_enable : std_logic := '0';
+  signal register_write_index  : natural range 0 to C_REGISTER_COUNT - 1 := 0;
+  signal register_write_value  : t_register := (others => '0');
 
-  signal ram_valid_reg : std_logic := '0';
-  signal ram_write_reg : std_logic := '0';
-  signal ram_addr_reg  : t_addr := (others => '0');
-  signal ram_wdata_reg : std_logic_vector(31 downto 0) := (others => '0');
+  signal cleared_register : natural range 0 to C_REGISTER_COUNT := 0;
+  signal next_instruction : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+
+  signal instruction      : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+
+  signal state   : t_state := prepare;
+  signal pointer : std_logic_vector(G_RAM_ADDR_WIDTH - 1 downto 0);
+
+  function register_field(
+    instruction_word : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    field            : natural
+    ) return natural is
+  begin
+    return to_integer(unsigned(instruction_word(
+      G_DATA_WIDTH - C_OPCODE_WIDTH - field * C_REGISTER_INDEX_WIDTH - 1 downto
+      G_DATA_WIDTH - C_OPCODE_WIDTH - (field + 1) * C_REGISTER_INDEX_WIDTH)));
+  end function;
+
 begin
-  assert G_RAM_ADDR_WIDTH <= 32
-    report "G_RAM_ADDR_WIDTH must be <= 32 for cpu instruction addresses"
-    severity failure;
+  next_instruction <= RAM_RSP_RDATA when state = wait_fetch_receive else instruction;
 
-  RAM_VALID <= ram_valid_reg;
-  RAM_WRITE <= ram_write_reg;
-  RAM_ADDR  <= ram_addr_reg;
-  RAM_WDATA <= ram_wdata_reg;
-  DONE      <= done_reg;
+  with next_instruction(G_DATA_WIDTH - 1 downto G_DATA_WIDTH - C_OPCODE_GROUP_WIDTH) select register1_index <=
+    register_field(next_instruction, 0) when C_OPCODE_OS_GROUP | C_OPCODE_LOAD_IMMEDIATE_GROUP,
+    register_field(next_instruction, 1) when others;
+
+  with next_instruction(G_DATA_WIDTH - 1 downto G_DATA_WIDTH - C_OPCODE_GROUP_WIDTH) select register2_index <=
+    register_field(next_instruction, 0) when C_OPCODE_RAM_GROUP,
+    register_field(next_instruction, 2) when others;
+
+  process (CLOCK)
+  begin
+    if rising_edge(CLOCK) then
+      if register_write_enable then
+        general_purpose_registers(register_write_index) <= register_write_value;
+      end if;
+      register1_value <= general_purpose_registers(register1_index);
+      register2_value <= general_purpose_registers(register2_index);
+    end if;
+  end process;
 
   process (CLOCK, RESET)
-    variable reg_idx_raw    : natural range 0 to 255;
-    variable src_idx_raw    : natural range 0 to 255;
-    variable effective_addr : t_addr;
+    variable v_opcode_group : std_logic_vector(C_OPCODE_GROUP_WIDTH - 1 downto 0);
+    variable v_opcode_instruction : std_logic_vector(C_OPCODE_INSTRUCTION_WIDTH - 1 downto 0);
+    variable v_arg_register : natural range 0 to C_REGISTER_COUNT - 1;
+    variable v_result_register : natural range 0 to C_REGISTER_COUNT - 1;
+    variable v_immediate_value : std_logic_vector(C_IMMEDIATE_VALUE_WIDTH - 1 downto 0);
+    variable v_return_address_register : natural range 0 to C_REGISTER_COUNT - 1;
+    variable v_multiplication_result : std_logic_vector(2 * G_DATA_WIDTH - 1 downto 0);
   begin
-    if RESET = '1' then
-      general_purpose_registers <= (others => (others => '0'));
-      instruction1          <= (others => '0');
-      instruction2          <= (others => '0');
-      state                 <= idle;
-      word_index            <= 0;
-      target_reg_idx        <= 0;
-      target_reg_valid      <= '0';
-      done_reg              <= '0';
-      ram_valid_reg         <= '0';
-      ram_write_reg         <= '0';
-      ram_addr_reg          <= (others => '0');
-      ram_wdata_reg         <= (others => '0');
+    if RESET then
+      cleared_register          <= 0;
+      register_write_enable     <= '0';
+      instruction               <= (others => '0');
+      state                     <= prepare;
+      pointer                   <= (others => '0');
+      CHAR                      <= (others => '0');
+      
+      CPU_RSP_VALID <= '0';
+      CPU_RSP_DATA  <= (others => '0');
+
+      RAM_REQ_VALID <= '0';
+      RAM_REQ_WRITE <= '0';
+      RAM_REQ_ADDR  <= (others => '0');
+      RAM_REQ_WDATA <= (others => '0');
+      RAM_RSP_READY <= '0';
+
+      FILESYSTEM_REQ_VALID <= '0';
+      FILESYSTEM_REQ_DATA  <= (others => '0');
     elsif rising_edge(CLOCK) then
-      ram_valid_reg <= '0';
-      ram_write_reg <= '0';
+      register_write_enable <= '0';
+      case state is
+        when prepare =>
+          CPU_RSP_VALID <= '1';
+          state <= idle;
+          
+        when idle =>
+          if cleared_register < C_REGISTER_COUNT then
+            register_write_enable <= '1';
+            register_write_index  <= cleared_register;
+            register_write_value  <= (others => '0');
+            cleared_register <= cleared_register + 1;
+          elsif CPU_REQ_VALID then
+            cleared_register <= 0;
+            CPU_RSP_VALID <= '0';
+            state   <= issue_fetch;
+            pointer <= CPU_REQ_DATA;
+          end if;
 
-      if ENABLE = '0' then
-        state                 <= idle;
-        word_index            <= 0;
-        target_reg_idx        <= 0;
-        target_reg_valid      <= '0';
-        done_reg              <= '0';
-        ram_write_reg         <= '0';
-        ram_addr_reg          <= (others => '0');
-        ram_wdata_reg         <= (others => '0');
-      else
-        case state is
-          when idle =>
-            done_reg <= '0';
-            if (G_READ_WORD_COUNT < 2) or (word_index + 1 >= G_READ_WORD_COUNT) then
-              done_reg <= '1';
-              state    <= done_hold;
-            else
-              state <= issue_fetch1;
-            end if;
+        when issue_fetch =>
+          CHAR <= (others => '0');
+          RAM_REQ_VALID <= '1';
+          RAM_REQ_ADDR  <= pointer;
+          RAM_REQ_WRITE <= '0';
+          pointer       <= std_logic_vector(unsigned(pointer) + 1);
+          state         <= wait_fetch;
 
-          when issue_fetch1 =>
-            if RAM_READY = '1' then
-              ram_addr_reg  <= f_code_addr(word_index);
-              ram_valid_reg <= '1';
-              state         <= wait_fetch1;
-            end if;
+        when wait_fetch =>
+          if RAM_REQ_READY then
+            state <= wait_fetch_receive;
+            RAM_RSP_READY <= '1';
+            RAM_REQ_VALID <= '0';
+          end if;
 
-          when wait_fetch1 =>
-            if RAM_RVALID = '1' then
-              instruction1 <= RAM_RDATA;
-              state        <= issue_fetch2;
-            end if;
+        when wait_fetch_receive =>
+          if RAM_RSP_VALID then
+            instruction   <= RAM_RSP_RDATA;
+            state         <= execute;
+            RAM_RSP_READY <= '0';
+          end if;
 
-          when issue_fetch2 =>
-            if RAM_READY = '1' then
-              ram_addr_reg  <= f_code_addr(word_index + 1);
-              ram_valid_reg <= '1';
-              state         <= wait_fetch2;
-            end if;
+        when execute =>
+          v_opcode_group := instruction(G_DATA_WIDTH - 1 downto G_DATA_WIDTH - C_OPCODE_GROUP_WIDTH);
+          v_opcode_instruction := instruction(G_DATA_WIDTH - C_OPCODE_GROUP_WIDTH - 1 downto G_DATA_WIDTH - C_OPCODE_WIDTH);
 
-          when wait_fetch2 =>
-            if RAM_RVALID = '1' then
-              instruction2 <= RAM_RDATA;
-              state        <= execute;
-            end if;
+          case v_opcode_group is
+            when C_OPCODE_OS_GROUP =>
+              v_arg_register := register_field(instruction, 0);
+              case v_opcode_instruction is
+                when C_OPCODE_HALT =>
+                  state <= idle;
+                  CPU_RSP_VALID <= '1';
+                  CPU_RSP_DATA <= register1_value;
 
-          when execute =>
-            reg_idx_raw       := to_integer(unsigned(instruction1(7 downto 0)));
-            src_idx_raw       := to_integer(unsigned(instruction2(7 downto 0)));
-            effective_addr    := f_data_addr(instruction2);
-            target_reg_valid  <= '0';
-            target_reg_idx    <= 0;
+                when C_OPCODE_FILESYSTEM_REQUEST =>
+                  if FILESYSTEM_RSP_VALID then
+                    FILESYSTEM_REQ_VALID <= '1';
+                    FILESYSTEM_REQ_DATA  <= register1_value(G_RAM_ADDR_WIDTH - 1 downto 0);
+                  else
+                    FILESYSTEM_REQ_VALID <= '0';
+                    state <= issue_fetch;
+                  end if;
+                  
+                when C_OPCODE_FILESYSTEM_WAIT =>
+                  if FILESYSTEM_RSP_VALID then
+                    FILESYSTEM_REQ_VALID <= '0';
+                    register_write_enable <= '1';
+                    register_write_index  <= v_arg_register;
+                    register_write_value  <= FILESYSTEM_RSP_DATA;
+                    state <= issue_fetch;
+                  end if;
 
-            case instruction1(15 downto 8) is
-              when C_OPCODE_LOAD =>
-                if (reg_idx_raw < G_CPU_REGISTERS) and (src_idx_raw < G_CPU_REGISTERS) then
-                  target_reg_idx   <= reg_idx_raw;
-                  target_reg_valid <= '1';
-                  ram_addr_reg     <= general_purpose_registers(src_idx_raw)(t_addr'range);
-                  state            <= issue_read;
-                else
-                  state <= advance_pc;
-                end if;
+                when C_OPCODE_PRINT_CHAR =>
+                  CHAR <= register1_value(7 downto 0);
+                  state <= issue_fetch;
+                  
+                when others =>
+                  state <= issue_fetch;
+              end case;
 
-              when C_OPCODE_STORE =>
-                if (reg_idx_raw < G_CPU_REGISTERS) and (src_idx_raw < G_CPU_REGISTERS) then
-                  ram_addr_reg  <= general_purpose_registers(src_idx_raw)(t_addr'range);
-                  ram_wdata_reg <= general_purpose_registers(reg_idx_raw);
-                  state         <= issue_write;
-                else
-                  state <= advance_pc;
-                end if;
+            when C_OPCODE_LOAD_IMMEDIATE_GROUP =>
+              v_result_register := register_field(instruction, 0);
+              v_immediate_value := instruction(G_DATA_WIDTH - C_OPCODE_WIDTH - C_REGISTER_INDEX_WIDTH - 1 downto
+                                               G_DATA_WIDTH - C_OPCODE_WIDTH - C_REGISTER_INDEX_WIDTH - C_IMMEDIATE_VALUE_WIDTH);
 
-              when C_OPCODE_LOAD_ADDR =>
-                if reg_idx_raw < G_CPU_REGISTERS then
-                  target_reg_idx   <= reg_idx_raw;
-                  target_reg_valid <= '1';
-                  ram_addr_reg     <= effective_addr;
-                  state            <= issue_read;
-                else
-                  state <= advance_pc;
-                end if;
+              case v_opcode_instruction is
 
-              when C_OPCODE_STORE_ADDR =>
-                if reg_idx_raw < G_CPU_REGISTERS then
-                  ram_addr_reg  <= effective_addr;
-                  ram_wdata_reg <= general_purpose_registers(reg_idx_raw);
-                  state         <= issue_write;
-                else
-                  state <= advance_pc;
-                end if;
+                when C_OPCODE_LOAD_LOWER =>
+                  register_write_enable <= '1';
+                  register_write_index  <= v_result_register;
+                  register_write_value  <= register1_value(C_FULL_REGISTER_BIT - 1 downto C_HALF_REGISTER_BIT) & v_immediate_value;
+                  state <= issue_fetch;
 
-              when C_OPCODE_ADD =>
-                if (reg_idx_raw < G_CPU_REGISTERS) and (src_idx_raw < G_CPU_REGISTERS) then
-                  general_purpose_registers(reg_idx_raw) <= std_logic_vector(
-                    unsigned(general_purpose_registers(reg_idx_raw)) +
-                    unsigned(general_purpose_registers(src_idx_raw))
+                when C_OPCODE_LOAD_HIGHER =>
+                  register_write_enable <= '1';
+                  register_write_index  <= v_result_register;
+                  register_write_value  <= v_immediate_value & register1_value(C_HALF_REGISTER_BIT - 1 downto C_START_REGISTER_BIT);
+                  state <= issue_fetch;
+
+                when others =>
+                  state <= issue_fetch;
+              end case;
+
+            when C_OPCODE_RAM_GROUP =>
+              v_result_register := register_field(instruction, 0);
+
+              case v_opcode_instruction is
+
+                when C_OPCODE_LOAD_ADDR =>
+                  RAM_REQ_VALID <= '1';
+                  RAM_REQ_ADDR  <= register1_value(G_RAM_ADDR_WIDTH - 1 downto 0);
+                  RAM_REQ_WRITE <= '0';
+                  state         <= wait_read;
+
+                when C_OPCODE_STORE_ADDR =>
+                  RAM_REQ_VALID <= '1';
+                  RAM_REQ_ADDR  <= register1_value(G_RAM_ADDR_WIDTH - 1 downto 0);
+                  RAM_REQ_WDATA <= register2_value;
+                  RAM_REQ_WRITE <= '1';
+                  state         <= wait_write;
+
+                when others =>
+                  state <= issue_fetch;
+
+              end case;
+
+            when C_OPCODE_ALU_GROUP =>
+              v_result_register := register_field(instruction, 0);
+
+              case v_opcode_instruction is
+                when C_OPCODE_ADD =>
+                  register_write_enable <= '1';
+                  register_write_index  <= v_result_register;
+                  register_write_value  <= std_logic_vector(
+                    unsigned(register1_value) +
+                    unsigned(register2_value)
                     );
-                end if;
-                state <= advance_pc;               
+                  state <= issue_fetch;
 
-              when C_OPCODE_HALT =>
-                done_reg <= '1';
-                state    <= done_hold;
+                when C_OPCODE_SUB =>
+                  register_write_enable <= '1';
+                  register_write_index  <= v_result_register;
+                  register_write_value  <= std_logic_vector(
+                    unsigned(register1_value) -
+                    unsigned(register2_value)
+                    );
+                  state <= issue_fetch;
 
-              when others =>
-                state <= advance_pc;
-            end case;
+                when C_OPCODE_XOR =>
+                  register_write_enable <= '1';
+                  register_write_index  <= v_result_register;
+                  register_write_value  <= std_logic_vector(
+                    unsigned(register1_value) xor
+                    unsigned(register2_value)
+                    );
+                  state <= issue_fetch;
 
-          when issue_read =>
-            if RAM_READY = '1' then
-              ram_valid_reg <= '1';
-              state         <= wait_read;
-            end if;
+                when C_OPCODE_OR =>
+                  register_write_enable <= '1';
+                  register_write_index  <= v_result_register;
+                  register_write_value  <= std_logic_vector(
+                    unsigned(register1_value) or
+                    unsigned(register2_value)
+                    );
+                  state <= issue_fetch;
 
-          when wait_read =>
-            if RAM_RVALID = '1' then
-              if target_reg_valid = '1' then
-                general_purpose_registers(target_reg_idx) <= RAM_RDATA;
-              end if;
-              state <= advance_pc;
-            end if;
+                when C_OPCODE_AND =>
+                  register_write_enable <= '1';
+                  register_write_index  <= v_result_register;
+                  register_write_value  <= std_logic_vector(
+                    unsigned(register1_value) and
+                    unsigned(register2_value)
+                    );
+                  state <= issue_fetch;
 
-          when issue_write =>
-            if RAM_READY = '1' then
-              ram_valid_reg <= '1';
-              ram_write_reg <= '1';
-              state         <= advance_pc;
-            end if;
+                when C_OPCODE_SHIFT_LEFT =>
+                  register_write_enable <= '1';
+                  register_write_index  <= v_result_register;
+                  register_write_value  <= std_logic_vector(shift_left(
+                    unsigned(register1_value),
+                    to_integer(unsigned(register2_value(C_DATA_WIDTH_WIDTH - 1 downto 0)))
+                    ));
+                  state <= issue_fetch;
 
-          when advance_pc =>
-            if word_index + 2 >= G_READ_WORD_COUNT then
-              done_reg <= '1';
-              state    <= done_hold;
-            else
-              word_index <= word_index + 2;
-              state      <= idle;
-            end if;
+                when C_OPCODE_SHIFT_RIGHT_LOGICAL =>
+                  register_write_enable <= '1';
+                  register_write_index  <= v_result_register;
+                  register_write_value  <= std_logic_vector(shift_right(
+                    unsigned(register1_value),
+                    to_integer(unsigned(register2_value(C_DATA_WIDTH_WIDTH - 1 downto 0)))
+                    ));
+                  state <= issue_fetch;
 
-          when done_hold =>
-            done_reg <= '1';
-        end case;
-      end if;
+                when C_OPCODE_SHIFT_RIGHT_ARITH =>
+                  register_write_enable <= '1';
+                  register_write_index  <= v_result_register;
+                  register_write_value  <= std_logic_vector(shift_right(
+                    signed(register1_value),
+                    to_integer(unsigned(register2_value(C_DATA_WIDTH_WIDTH - 1 downto 0)))
+                    ));
+                  state <= issue_fetch;
+
+                when C_OPCODE_SET_LESS_THAN_S =>
+                  register_write_enable <= '1';
+                  register_write_index  <= v_result_register;
+                  if signed(register1_value) <
+                    signed(register2_value) then
+                    register_write_value  <= std_logic_vector(to_unsigned(1, G_DATA_WIDTH));
+                  else
+                    register_write_value  <= std_logic_vector(to_unsigned(0, G_DATA_WIDTH));
+                  end if;
+                  state <= issue_fetch;
+
+                when C_OPCODE_SET_LESS_THAN_U =>
+                  register_write_enable <= '1';
+                  register_write_index  <= v_result_register;
+                  if unsigned(register1_value) <
+                    unsigned(register2_value) then
+                    register_write_value  <= std_logic_vector(to_unsigned(1, G_DATA_WIDTH));
+                  else
+                    register_write_value  <= std_logic_vector(to_unsigned(0, G_DATA_WIDTH));
+                  end if;
+                  state <= issue_fetch;
+
+                when C_OPCODE_MUL_LOWER =>
+                  v_multiplication_result := std_logic_vector(
+                    unsigned(register1_value) *
+                    unsigned(register2_value)
+                    );
+                  register_write_enable <= '1';
+                  register_write_index  <= v_result_register;
+                  register_write_value  <= v_multiplication_result(G_DATA_WIDTH - 1 downto 0);
+                  state <= issue_fetch;
+
+                when C_OPCODE_MUL_HIGHER_S =>
+                  v_multiplication_result := std_logic_vector(
+                    signed(register1_value) *
+                    signed(register2_value)
+                    );
+                  register_write_enable <= '1';
+                  register_write_index  <= v_result_register;
+                  register_write_value  <= v_multiplication_result(2 * G_DATA_WIDTH - 1 downto G_DATA_WIDTH);
+                  state <= issue_fetch;
+
+                when C_OPCODE_MUL_HIGHER_U =>
+                  v_multiplication_result := std_logic_vector(
+                    unsigned(register1_value) *
+                    unsigned(register2_value)
+                    );
+                  register_write_enable <= '1';
+                  register_write_index  <= v_result_register;
+                  register_write_value  <= v_multiplication_result(2 * G_DATA_WIDTH - 1 downto G_DATA_WIDTH);
+                  state <= issue_fetch;
+
+                when C_OPCODE_MUL_HIGHER_SU =>
+                  v_multiplication_result := std_logic_vector(
+                    resize(
+                      signed(register1_value) *
+                      signed('0' & register2_value),
+                      2 * G_DATA_WIDTH)
+                    );
+                  register_write_enable <= '1';
+                  register_write_index  <= v_result_register;
+                  register_write_value  <= v_multiplication_result(2 * G_DATA_WIDTH - 1 downto G_DATA_WIDTH);
+                  state <= issue_fetch;
+
+                when others =>
+                  state <= issue_fetch;
+              end case;
+
+            when C_OPCODE_JUMP_GROUP =>
+              v_return_address_register := register_field(instruction, 0);
+
+              case v_opcode_instruction is
+                when C_OPCODE_JUMPIFZERO_RELATIVE =>
+                  if unsigned(register2_value) = to_unsigned(0, G_DATA_WIDTH) then
+                    pointer <= std_logic_vector(
+                      unsigned(pointer) - to_unsigned(1, G_RAM_ADDR_WIDTH) +
+                      unsigned(register1_value(G_RAM_ADDR_WIDTH - 1 downto 0))
+                      );
+                    register_write_enable <= '1';
+                    register_write_index  <= v_return_address_register;
+                    register_write_value  <= std_logic_vector(resize(unsigned(pointer), G_DATA_WIDTH));
+                  end if;
+                  state <= issue_fetch;
+
+                when C_OPCODE_JUMPIFZERO_ABSOLUTE =>
+                  if unsigned(register2_value) = to_unsigned(0, G_DATA_WIDTH) then
+                    pointer <= register1_value(G_RAM_ADDR_WIDTH - 1 downto 0);
+                    register_write_enable <= '1';
+                    register_write_index  <= v_return_address_register;
+                    register_write_value  <= std_logic_vector(resize(unsigned(pointer), G_DATA_WIDTH));
+                  end if;
+                  state <= issue_fetch;
+
+                when others =>
+                  state <= issue_fetch;
+              end case;
+
+            when others =>
+              state <= issue_fetch;
+          end case;
+
+        when wait_read =>
+          if RAM_REQ_READY then
+            state <= wait_read_receive;
+            RAM_RSP_READY <= '1';
+            RAM_REQ_VALID <= '0';
+          end if;
+
+        when wait_read_receive =>
+          if RAM_RSP_VALID then
+            register_write_enable <= '1';
+            register_write_index  <= register_field(instruction, 0);
+            register_write_value  <= RAM_RSP_RDATA;
+            state         <= issue_fetch;
+            RAM_RSP_READY <= '0';
+          end if;
+
+        when wait_write =>
+          if RAM_REQ_READY then
+            state <= wait_write_receive;
+            RAM_RSP_READY <= '1';
+            RAM_REQ_VALID <= '0';
+          end if;
+
+        when wait_write_receive =>
+          if RAM_RSP_VALID then
+            state         <= issue_fetch;
+            RAM_RSP_READY <= '0';
+          end if;
+      end case;
     end if;
   end process;
 end architecture rtl;

@@ -3,14 +3,13 @@ set_global_assignment -name ORIGINAL_QUARTUS_VERSION 25.3.1
 set_global_assignment -name PROJECT_CREATION_TIME_DATE "14:08:03  APRIL 11, 2026"
 set_global_assignment -name LAST_QUARTUS_VERSION "25.3.1 Pro Edition"
 set_global_assignment -name PROJECT_OUTPUT_DIRECTORY output_files
-set_global_assignment -name PROJECT_IP_REGENERATION_POLICY ALWAYS_REGENERATE_IP
 set_global_assignment -name TOP_LEVEL_ENTITY system_top
+set_global_assignment -name VHDL_INPUT_VERSION VHDL_2008
 set_global_assignment -name VHDL_FILE ../rtl/reset/reset_synchronizer.vhd
 set_global_assignment -name VHDL_FILE ../rtl/top/system_top.vhd
 set_global_assignment -name VHDL_FILE ../rtl/cpu/cpu.vhd
 set_global_assignment -name VHDL_FILE ../rtl/ram/on_chip_ram.vhd
-set_global_assignment -name VHDL_FILE ../rtl/uart/load_from_uart_to_ram.vhd
-set_global_assignment -name VHDL_FILE ../rtl/uart/send_from_ram_to_uart.vhd
+set_global_assignment -name VHDL_FILE ../rtl/ram/ram_arbiter.vhd
 set_global_assignment -name VHDL_FILE ../rtl/hdmi/i2c.vhd
 set_global_assignment -name VHDL_FILE ../rtl/hdmi/test.vhd
 set_global_assignment -name VHDL_FILE ../rtl/terminal/text_ram.vhd
@@ -20,6 +19,9 @@ set_global_assignment -name VHDL_FILE ../rtl/terminal/keyboard.vhd
 set_global_assignment -name VHDL_FILE ../rtl/terminal/shell.vhd
 set_global_assignment -name VHDL_FILE ../rtl/terminal/uart_terminal.vhd
 set_global_assignment -name VHDL_FILE ../rtl/sdcard/sdcard.vhd
+set_global_assignment -name VHDL_FILE ../rtl/filesystem/filesystem.vhd
+set_global_assignment -name VHDL_FILE ../rtl/filesystem/filesystem_arbiter.vhd
+set_global_assignment -name VHDL_FILE ../rtl/assembler/assembler.vhd
 set_global_assignment -name SDC_FILE computer.sdc
 
 # Pixel-clock synchronizer chains

@@ -8,16 +8,11 @@ entity terminal is
     PIXEL_CLK    : in  std_logic;
     RESET_50     : in  std_logic;
     RESET_PIXEL  : in  std_logic;
-    ENABLE       : in  std_logic;
     
-    HDMI_TX_HS    : out std_logic;
-    HDMI_TX_VS    : out std_logic;
-    HDMI_TX_D     : out std_logic_vector(23 downto 0);
-    HDMI_TX_DE    : out std_logic;
-    HDMI_TX_CLK_p : out std_logic;
-
-    HDMI_ISEL  : out std_logic;
-    HDMI_PD_n  : out std_logic;
+    HDMI_TX_HS : out std_logic;
+    HDMI_TX_VS : out std_logic;
+    HDMI_TX_D  : out std_logic_vector(23 downto 0);
+    HDMI_TX_DE : out std_logic;
 
     INPUT_CHAR : in std_logic_vector(7 downto 0);
     
@@ -29,17 +24,17 @@ architecture rtl of terminal is
   constant FONT_HEIGHT : positive := 16;
   constant FONT_WIDTH  : positive := 8;
 
-  constant H_TOTAL   : natural := 2199;
-  constant H_SYNC    : natural := 43;
-  constant H_START   : natural := 189;
-  constant H_END     : natural := 2109;
   constant H_VISIBLE : natural := 1920;
+  constant H_SYNC    : natural := 44;
+  constant H_START   : natural := H_SYNC + 148;
+  constant H_END     : natural := H_START + H_VISIBLE;
+  constant H_TOTAL   : natural := H_END + 88;
 
-  constant V_TOTAL   : natural := 1124;
-  constant V_SYNC    : natural := 4;
-  constant V_START   : natural := 40;
-  constant V_END     : natural := 1120;
   constant V_VISIBLE : natural := 1080;
+  constant V_SYNC    : natural := 5;
+  constant V_START   : natural := V_SYNC + 36;
+  constant V_END     : natural := V_START + V_VISIBLE;
+  constant V_TOTAL   : natural := V_END + 4;
 
   constant LINE_WIDTH        : positive := H_VISIBLE / FONT_WIDTH;
   constant LINE_COUNT        : positive := V_VISIBLE / FONT_HEIGHT;
@@ -47,16 +42,16 @@ architecture rtl of terminal is
   constant TEXT_ADDR_WIDTH   : positive := 14;
   constant TEXT_PIXEL_HEIGHT : positive := LINE_COUNT * FONT_HEIGHT;
 
-  signal h_count : natural range 0 to H_TOTAL := 0;
-  signal v_count : natural range 0 to V_TOTAL := 0;
+  signal h_count : natural range 0 to H_TOTAL - 1 := 0;
+  signal v_count : natural range 0 to V_TOTAL - 1 := 0;
 
   signal video_hs_s0 : std_logic;
   signal video_vs_s0 : std_logic;
   signal video_de_s0 : std_logic;
-  signal video_hs_d1 : std_logic := '1';
-  signal video_hs_d2 : std_logic := '1';
-  signal video_vs_d1 : std_logic := '1';
-  signal video_vs_d2 : std_logic := '1';
+  signal video_hs_d1 : std_logic := '0';
+  signal video_hs_d2 : std_logic := '0';
+  signal video_vs_d1 : std_logic := '0';
+  signal video_vs_d2 : std_logic := '0';
   signal video_de_d1 : std_logic := '0';
   signal video_de_d2 : std_logic := '0';
 
@@ -82,8 +77,6 @@ architecture rtl of terminal is
   signal clear_addr   : natural range 0 to TEXT_DEPTH - 1 := 0;
   signal cursor_addr  : natural range 0 to TEXT_DEPTH - 1 := 0;
 
-  signal enable_meta  : std_logic := '0';
-  signal enable_pixel : std_logic := '0';
   signal clear_meta   : std_logic := '1';
   signal clear_pixel  : std_logic := '1';
 
@@ -91,33 +84,32 @@ begin
 
   READY <= not clear_active;
 
-  HDMI_ISEL <= not RESET_50;
-  HDMI_PD_n <= '1';
-  HDMI_TX_CLK_p <= not PIXEL_CLK;
-
   text_wr_en <= '1'
-    when RESET_50 = '0' and ENABLE = '1' and
-      (clear_active = '1' or INPUT_CHAR /= x"00")
-    else '0';
-
+                when RESET_50 = '0'
+                and (
+                  clear_active = '1'
+                  or (
+                    INPUT_CHAR /= x"00"
+                    and INPUT_CHAR /= x"0D"
+                    and INPUT_CHAR /= x"0A"
+                    )
+                  )
+                else '0';
+  
   text_wr_addr <= to_unsigned(clear_addr, text_wr_addr'length)
-    when clear_active = '1'
-    else to_unsigned(cursor_addr, text_wr_addr'length);
+                  when clear_active
+                  else to_unsigned(cursor_addr, text_wr_addr'length);
 
-  text_wr_data <= (others => '0') when clear_active = '1' else INPUT_CHAR;
+  text_wr_data <= (others => '0') when clear_active else INPUT_CHAR;
 
   process (CLOCK, RESET_50)
   begin
-    if RESET_50 = '1' then
+    if RESET_50 then
       clear_active         <= '1';
       clear_addr           <= 0;
       cursor_addr          <= 0;
     elsif rising_edge(CLOCK) then
-      if ENABLE = '0' then
-        clear_active         <= '1';
-        clear_addr           <= 0;
-        cursor_addr          <= 0;
-      elsif clear_active = '1' then
+      if clear_active then
         if clear_addr = TEXT_DEPTH - 1 then
           clear_active <= '0';
           clear_addr   <= 0;
@@ -125,17 +117,19 @@ begin
           clear_addr <= clear_addr + 1;
         end if;
       elsif INPUT_CHAR /= x"00" then
+
         if INPUT_CHAR = x"0D" then
-          if cursor_addr >= 66 * 240 then
-            cursor_addr <= 0;
-          else
-            cursor_addr <= ((cursor_addr / 240) + 1) * 240;
-          end if;
+          cursor_addr <= 0 when cursor_addr >= 66 * 240 else (cursor_addr / 240) * 240;
+
+        elsif INPUT_CHAR = x"0A" then
+          cursor_addr <= cursor_addr mod 240 when cursor_addr >= 65 * 240 else cursor_addr + 240;
+
         elsif cursor_addr = TEXT_DEPTH - 1 then
           cursor_addr <= 0;
         else
           cursor_addr <= cursor_addr + 1;
         end if;
+
       end if;
     end if;
   end process;
@@ -155,7 +149,7 @@ begin
       RD_DATA => text_rd_char
       );
 
-  process (h_count, v_count)
+  process (all)
     variable x_coord : natural range 0 to H_VISIBLE - 1;
     variable y_coord : natural range 0 to TEXT_PIXEL_HEIGHT - 1;
     variable address : natural range 0 to TEXT_DEPTH - 1;
@@ -179,8 +173,8 @@ begin
     end if;
   end process;
 
-  video_hs_s0 <= '1' when h_count >= H_SYNC and h_count < H_TOTAL else '0';
-  video_vs_s0 <= '1' when v_count >= V_SYNC and v_count < V_TOTAL else '0';
+  video_hs_s0 <= '1' when h_count < H_SYNC else '0';
+  video_vs_s0 <= '1' when v_count < V_SYNC else '0';
   video_de_s0 <= '1'
     when h_count >= H_START and h_count < H_END and
          v_count >= V_START and v_count < V_END
@@ -188,14 +182,10 @@ begin
 
   process (PIXEL_CLK, RESET_PIXEL)
   begin
-    if RESET_PIXEL = '1' then
-      enable_meta  <= '0';
-      enable_pixel <= '0';
+    if RESET_PIXEL then
       clear_meta   <= '1';
       clear_pixel  <= '1';
     elsif rising_edge(PIXEL_CLK) then
-      enable_meta  <= ENABLE;
-      enable_pixel <= enable_meta;
       clear_meta   <= clear_active;
       clear_pixel  <= clear_meta;
     end if;
@@ -203,13 +193,13 @@ begin
 
   process (PIXEL_CLK, RESET_PIXEL)
   begin
-    if RESET_PIXEL = '1' then
+    if RESET_PIXEL then
       h_count         <= 0;
       v_count         <= 0;
-      video_hs_d1     <= '1';
-      video_hs_d2     <= '1';
-      video_vs_d1     <= '1';
-      video_vs_d2     <= '1';
+      video_hs_d1     <= '0';
+      video_hs_d2     <= '0';
+      video_vs_d1     <= '0';
+      video_vs_d2     <= '0';
       video_de_d1     <= '0';
       video_de_d2     <= '0';
       text_visible_d1 <= '0';
@@ -217,43 +207,24 @@ begin
       glyph_x_d1      <= 0;
       glyph_y_d1      <= 0;
     elsif rising_edge(PIXEL_CLK) then
-      if enable_pixel = '0' then
-        h_count         <= 0;
-        v_count         <= 0;
-        video_hs_d1     <= '1';
-        video_hs_d2     <= '1';
-        video_vs_d1     <= '1';
-        video_vs_d2     <= '1';
-        video_de_d1     <= '0';
-        video_de_d2     <= '0';
-        text_visible_d1 <= '0';
-        text_visible_d2 <= '0';
-        glyph_x_d1      <= 0;
-        glyph_y_d1      <= 0;
+      if h_count = H_TOTAL - 1 then
+        h_count <= 0;
+        v_count <= 0 when v_count = V_TOTAL - 1 else v_count + 1;
       else
-        if h_count = H_TOTAL then
-          h_count <= 0;
-          if v_count = V_TOTAL then
-            v_count <= 0;
-          else
-            v_count <= v_count + 1;
-          end if;
-        else
-          h_count <= h_count + 1;
-        end if;
-
-        video_hs_d1 <= video_hs_s0;
-        video_hs_d2 <= video_hs_d1;
-        video_vs_d1 <= video_vs_s0;
-        video_vs_d2 <= video_vs_d1;
-        video_de_d1 <= video_de_s0;
-        video_de_d2 <= video_de_d1;
-
-        text_visible_d1 <= text_visible_s0 and not clear_pixel;
-        text_visible_d2 <= text_visible_d1;
-        glyph_x_d1      <= glyph_x_s0;
-        glyph_y_d1      <= glyph_y_s0;
+        h_count <= h_count + 1;
       end if;
+
+      video_hs_d1 <= video_hs_s0;
+      video_hs_d2 <= video_hs_d1;
+      video_vs_d1 <= video_vs_s0;
+      video_vs_d2 <= video_vs_d1;
+      video_de_d1 <= video_de_s0;
+      video_de_d2 <= video_de_d1;
+
+      text_visible_d1 <= text_visible_s0 and not clear_pixel;
+      text_visible_d2 <= text_visible_d1;
+      glyph_x_d1      <= glyph_x_s0;
+      glyph_y_d1      <= glyph_y_s0;
     end if;
   end process;
 
@@ -274,10 +245,19 @@ begin
       DATA  => font_pixel
       );
 
-  HDMI_TX_HS <= video_hs_d2;
-  HDMI_TX_VS <= video_vs_d2;
-  HDMI_TX_DE <= video_de_d2;
-  HDMI_TX_D  <= (others => font_pixel) when text_visible_d2 = '1'
-                else (others => '0');
+  process (PIXEL_CLK, RESET_PIXEL)
+  begin
+    if RESET_PIXEL then
+      HDMI_TX_HS <= '0';
+      HDMI_TX_VS <= '0';
+      HDMI_TX_DE <= '0';
+      HDMI_TX_D  <= (others => '0');
+    elsif rising_edge(PIXEL_CLK) then
+      HDMI_TX_HS <= video_hs_d2;
+      HDMI_TX_VS <= video_vs_d2;
+      HDMI_TX_DE <= video_de_d2;
+      HDMI_TX_D  <= (others => font_pixel and text_visible_d2);
+    end if;
+  end process;
 
 end architecture rtl;

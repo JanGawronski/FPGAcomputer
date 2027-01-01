@@ -10,7 +10,6 @@ entity keyboard is
   port (
     CLOCK        : in  std_logic;
     RESET        : in  std_logic;
-    ENABLE       : in  std_logic;
 
     FPGA_UART_RX : in  std_logic;
 
@@ -43,13 +42,7 @@ begin
   process (CLOCK)
   begin
     if rising_edge(CLOCK) then
-      if RESET = '1' then
-        state        <= idle;
-        data_byte    <= (others => '0');
-        clk_count    <= 0;
-        bit_index    <= 0;
-        CHAR         <= (others => '0');
-      elsif ENABLE = '0' then
+      if RESET then
         state        <= idle;
         data_byte    <= (others => '0');
         clk_count    <= 0;
@@ -59,14 +52,14 @@ begin
         case state is
           when idle =>
             CHAR <= (others => '0');    
-            if rx_sync = '0' then
+            if not rx_sync then
               clk_count <= 0;
               state     <= start_bit;
             end if;
 
           when start_bit =>
             if clk_count = C_HALF_BIT then
-              if rx_sync = '0' then
+              if not rx_sync then
                 clk_count <= 0;
                 bit_index <= 0;
                 state     <= data_bits;
@@ -94,7 +87,7 @@ begin
             if clk_count = C_CLKS_PER_BIT - 1 then
               clk_count <= 0;
               state <= idle;
-              if rx_sync = '1' then
+              if rx_sync then
                 CHAR <= data_byte;
               end if;
             else

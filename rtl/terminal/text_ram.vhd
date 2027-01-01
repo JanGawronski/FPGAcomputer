@@ -33,7 +33,7 @@ begin
   process (WR_CLK)
   begin
     if rising_edge(WR_CLK) then
-      if WR_EN = '1' then
+      if WR_EN then
         mem(to_integer(WR_ADDR)) <= WR_DATA;
       end if;
     end if;
