@@ -1,0 +1,3 @@
+This text is stored in the file "text" on the SD card.
+The program "show" prints it on the screen.
+The program "caps" changes it to capital letters.
